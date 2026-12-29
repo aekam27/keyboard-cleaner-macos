@@ -8,68 +8,59 @@
   A focused native macOS utility that pauses keyboard input while you clean.
 </p>
 
-Keyboard Cleaner temporarily discards system keyboard events and places a clear lock screen over every display. The mouse remains active, so unlocking is always one click away.
 
-## Built with AI in about 20 minutes
+[Download Keyboard Cleaner 1.1.0 for macOS](https://github.com/aekam27/keyboard-cleaner-macos/releases/download/v1.1.0/Keyboard-Cleaner-macOS.zip) · [Release notes and SHA-256 checksum](https://github.com/aekam27/keyboard-cleaner-macos/releases/tag/v1.1.0)
 
-This app began with a simple idea: *make a button that locks the keyboard long enough to clean it*. From the first project file at 8:36 PM to the polished native interface and verified build at roughly 8:56 PM, the initial version came together in about 20 minutes.
+For macOS 13 or later on Apple silicon and Intel. The universal app is ad hoc signed and has no Apple notarization. Gatekeeper may prevent it from opening. You can also build it locally from this repository.
 
-The app was built through a rapid conversation with OpenAI Codex:
+<p align="center">
+  <img src="docs/ready.png" width="324" alt="Choose a duration and start the three-second countdown">
+  <img src="docs/cleaning.png" width="468" alt="Cleaning display showing 48 seconds left, the unlock button and the Escape shortcut">
+</p>
 
-1. The idea was translated into a native SwiftUI macOS utility.
-2. Codex implemented keyboard interception with a protected macOS event tap.
-3. Safety features were added: a countdown, mouse-based unlock, and hold-Escape fallback.
-4. The first visual direction was reviewed and rejected as too artificial.
-5. The interface was redesigned around restrained native macOS controls and typography.
-6. Codex generated the app icon, built a universal Intel/Apple Silicon binary, signed it locally, and verified the final archive.
+_SwiftUI screens rendered with a simulated session._
 
-The timeline is an honest session estimate rather than a benchmark: the core source went from creation to its final design pass in about 16 minutes, with packaging and verification bringing the end-to-end build to roughly 20 minutes. AI accelerated the implementation, while the product idea, feedback, and final direction came from the human–AI collaboration.
+## Clean the keys
 
-## Features
+1. Unzip the download and move **Keyboard Cleaner.app** to Applications. Open the app and click **Enable Keyboard Lock**. Under **System Settings → Privacy & Security → Accessibility**, allow Keyboard Cleaner. Return to the app. **Check Again** refreshes the permission status.
+2. Choose **30 seconds**, **1 minute** (default), **2 minutes**, **5 minutes** or **Manual**. Start the three-second countdown. You can cancel before the pause begins. Switching away during the countdown cancels it too.
+3. Wait for **Typing paused** on the displays. A timed session turns orange for the last five seconds. Take your hands off the keys before the time runs out.
+4. Click **Unlock Keyboard** on any display or hold **Escape** continuously for three seconds to finish early. Manual mode has no time limit.
 
-- Blocks regular keys, modifiers, shortcuts, and media keys
-- Shows a three-second safety countdown before locking
-- Provides a large mouse-accessible unlock button
-- Supports an emergency unlock by holding Escape for three seconds
-- Covers every connected display and follows display changes
-- Never records, stores, or transmits keystrokes
-- Runs natively on Apple Silicon and Intel Macs
+## What the pause covers
 
-## Install
+The app uses a session event tap for keyboard, modifier and system-defined events. It checks for Escape locally and never records or transmits keystrokes. The mouse and trackpad stay available. macOS can handle protected input, hardware controls and power actions separately. Keep the Mac attended and use the system lock when you step away.
 
-1. Download `Keyboard-Cleaner-macOS.zip` from the [latest release](../../releases/latest).
-2. Unzip it and move **Keyboard Cleaner.app** to Applications.
-3. Open the app and click **Enable Keyboard Lock**.
-4. Allow Keyboard Cleaner in **System Settings → Privacy & Security → Accessibility**.
-5. Return to the app and click **Check Again**.
+Sleep, display sleep, an inactive login session, loss of all displays, a disabled event tap or loss of Accessibility access ends cleaning. If the cover disappears, assume typing has resumed. Quit the app to end a session.
 
-The downloadable build is ad-hoc signed rather than Apple-notarized. If macOS blocks the first launch, right-click the app and choose **Open**.
+## Reproduce a display change
 
-## How it works
+A display notification could queue a redraw, then unlock could hide the windows before the redraw ran. The old job put the cover back. Each job now checks that the session which requested it is still current.
 
-The app installs a macOS `CGEventTap` while the lock is active. Its callback returns `nil` for keyboard events, which discards them before applications receive them. Stopping the lock, quitting the app, or holding Escape for three seconds removes the event tap immediately.
+Run this from the folder containing the app, or use `swift run KeyboardCleaner --replay` in the repository.
 
-Accessibility permission is required because macOS protects software that can intercept or suppress input. Keyboard Cleaner does not retain the intercepted event data.
+```sh
+"./Keyboard Cleaner.app/Contents/MacOS/KeyboardCleaner" --replay
+```
 
-## Requirements
+The replay uses a private notification center and counts redraws without opening windows, pausing input or requesting permission. Expect one queued update, **zero redraws after unlock** and **one redraw during the next active session**. A mismatch exits with a failure code.
 
-- macOS 13 Ventura or later
-- Accessibility permission
+## Build and test
 
-## Build from source
+Use a Mac with Xcode and a Swift 6 or later toolchain.
 
-Xcode with Swift 6 is required.
-
-```bash
+```sh
+xcrun swift test
+xcrun swift test -c release
 ./build_app.sh
+cd dist
+shasum -a 256 -c SHA256SUMS
 ```
 
-The script creates a universal, ad-hoc signed app and zip in `dist/`. For a development build, run:
+The script packages both architectures, checks the ad hoc signature and runs the replay. It writes the app, ZIP and `SHA256SUMS` to `dist/` or to a directory passed as the first argument. Set `KEYBOARD_SCREENSHOTS` to an existing folder while running tests to export the offscreen views.
 
-```bash
-swift build
-```
+The tests use a simulated keyboard, display surface and permission state. For hardware checks, use a short timed session in an empty document. Check mouse unlock, a short and a sustained Escape press, automatic expiry, a display change and sleep in separate sessions. Verify that ordinary typing returns after each.
 
-## Safety
+## How it started
 
-The full-screen shield always includes a mouse-accessible unlock button. If that is unavailable, hold Escape continuously for three seconds. Quitting Keyboard Cleaner also disables the keyboard interception before the process exits.
+The original version came together in about 20 minutes with OpenAI Codex. The starting idea was a single button that would pause typing long enough to wipe a keyboard. The first design pass led to a simpler native window, a countdown and two ways to unlock.

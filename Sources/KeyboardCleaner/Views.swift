@@ -34,25 +34,45 @@ struct ContentView: View {
                     .foregroundStyle(.tertiary)
             }
 
-            Spacer(minLength: 22)
+            Spacer(minLength: 12)
 
             KeyboardDiagram()
+                .accessibilityHidden(true)
 
-            Text("Clean your keyboard safely")
-                .font(.system(size: 28, weight: .semibold))
-                .padding(.top, 26)
+            Text("Time to clean")
+                .font(.system(size: 30, weight: .semibold, design: .rounded))
+                .padding(.top, 18)
 
-            Text("Temporarily block every key while you wipe down your keyboard. Your mouse remains available to unlock it.")
+            Text("Pause typing while you wipe the keys. Your mouse and trackpad stay available.")
                 .font(.system(size: 14))
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
-                .lineSpacing(3)
-                .frame(maxWidth: 390)
-                .padding(.top, 9)
+                .lineSpacing(2)
+                .frame(maxWidth: 365)
+                .padding(.top, 6)
+
+            Picker("Cleaning time", selection: Binding(
+                get: { controller.length }, set: controller.selectLength
+            )) {
+                ForEach(CleaningLength.allCases) { option in
+                    Text(option.label).tag(option)
+                }
+            }
+            .labelsHidden()
+            .pickerStyle(.segmented)
+            .controlSize(.large)
+            .padding(.top, 22)
+
+            Text(controller.length == .manual
+                 ? "Manual stays paused until you unlock."
+                 : "Typing resumes automatically when the timer ends.")
+                .font(.callout)
+                .foregroundStyle(.secondary)
+                .padding(.top, 7)
 
             if controller.showPermissionHelp {
                 permissionCard
-                    .padding(.top, 24)
+                    .padding(.top, 14)
             } else {
                 VStack(spacing: 0) {
                     DetailRow(
@@ -63,7 +83,7 @@ struct ContentView: View {
                     Divider().padding(.leading, 43)
                     DetailRow(
                         icon: "escape",
-                        title: "Emergency unlock",
+                        title: "Keyboard unlock",
                         detail: "Hold Esc for three seconds at any time"
                     )
                 }
@@ -72,7 +92,7 @@ struct ContentView: View {
                     RoundedRectangle(cornerRadius: 12)
                         .stroke(Color.primary.opacity(0.09), lineWidth: 1)
                 )
-                .padding(.top, 24)
+                .padding(.top, 14)
             }
 
             if let errorMessage = controller.errorMessage {
@@ -83,11 +103,11 @@ struct ContentView: View {
                     .padding(.top, 12)
             }
 
-            Spacer(minLength: 18)
+            Spacer(minLength: 12)
 
             Button(action: controller.lockButtonPressed) {
                 Label(
-                    controller.accessibilityGranted ? "Lock Keyboard" : "Enable Keyboard Lock",
+                    controller.accessibilityGranted ? "Start 3-second countdown" : "Enable Keyboard Lock",
                     systemImage: "lock.fill"
                 )
                 .font(.system(size: 14, weight: .semibold))
@@ -96,11 +116,10 @@ struct ContentView: View {
             }
             .buttonStyle(.borderedProminent)
             .controlSize(.large)
-            .keyboardShortcut(.defaultAction)
 
             Label("No keystrokes are recorded or saved", systemImage: "checkmark.shield")
                 .font(.system(size: 11))
-                .foregroundStyle(.tertiary)
+                .foregroundStyle(.secondary)
                 .padding(.top, 11)
         }
         .padding(.horizontal, 42)
@@ -125,12 +144,7 @@ struct ContentView: View {
 
                 HStack(spacing: 8) {
                     Button("Open Settings", action: controller.openAccessibilitySettings)
-                    Button("Check Again") {
-                        controller.refreshPermission()
-                        if controller.accessibilityGranted {
-                            controller.startCountdown()
-                        }
-                    }
+                    Button("Check Again", action: controller.refreshPermission)
                 }
                 .buttonStyle(.bordered)
                 .controlSize(.small)
@@ -172,12 +186,15 @@ struct ContentView: View {
                 .font(.system(size: 25, weight: .semibold))
                 .padding(.top, 28)
 
-            Text("The keyboard will lock when the countdown finishes.")
+            Text(controller.length == .manual
+                 ? "Typing will pause until you unlock."
+                 : "Typing will pause for \(controller.length.label).")
                 .font(.system(size: 13))
                 .foregroundStyle(.secondary)
                 .padding(.top, 7)
 
             Button("Cancel", action: controller.cancelCountdown)
+                .keyboardShortcut(.cancelAction)
                 .buttonStyle(.bordered)
                 .controlSize(.large)
                 .padding(.top, 26)
@@ -198,7 +215,10 @@ struct ContentView: View {
             Text("Keyboard is locked")
                 .font(.system(size: 26, weight: .semibold))
 
-            Text("Use your mouse to unlock it.")
+            Text(controller.timeLabel)
+                .font(.system(size: 30, weight: .medium, design: .rounded))
+                .monospacedDigit()
+            Text("Click to unlock or hold Escape for three seconds.")
                 .font(.system(size: 13))
                 .foregroundStyle(.secondary)
 
@@ -267,12 +287,20 @@ private struct KeyboardDiagram: View {
 
     var body: some View {
         VStack(spacing: 6) {
-            ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
+            ForEach(Array(rows.enumerated()), id: \.offset) { line, row in
                 HStack(spacing: 6) {
-                    ForEach(Array(row.enumerated()), id: \.offset) { _, width in
+                    ForEach(Array(row.enumerated()), id: \.offset) { column, width in
+                        let escape = line == 0 && column == 0
                         RoundedRectangle(cornerRadius: 5)
-                            .fill(Color.primary.opacity(0.065))
-                            .frame(width: 32 * width, height: 27)
+                            .fill(escape ? Color.accentColor : Color.primary.opacity(0.065))
+                            .overlay {
+                                if escape {
+                                    Image(systemName: "escape")
+                                        .font(.system(size: 13, weight: .semibold))
+                                        .foregroundStyle(.white)
+                                }
+                            }
+                            .frame(width: 32 * width, height: 23)
                             .overlay(
                                 RoundedRectangle(cornerRadius: 5)
                                     .stroke(Color.primary.opacity(0.11), lineWidth: 1)
@@ -294,62 +322,59 @@ struct CleaningOverlayView: View {
     @ObservedObject var controller: CleanerController
 
     var body: some View {
-        ZStack {
-            Color(red: 0.035, green: 0.042, blue: 0.052)
-                .ignoresSafeArea()
+        GeometryReader { frame in
+            ZStack {
+                Color(red: 0.035, green: 0.046, blue: 0.069).ignoresSafeArea()
+                VStack(spacing: 15) {
+                    if frame.size.height > 600 && frame.size.width > 420 {
+                        KeyboardDiagram()
+                            .accessibilityHidden(true)
+                            .padding(.bottom, 10)
+                    }
 
-            VStack(spacing: 0) {
-                HStack(spacing: 7) {
-                    Circle()
-                        .fill(Color(red: 0.33, green: 0.80, blue: 0.98))
-                        .frame(width: 7, height: 7)
-                    Text("KEYBOARD LOCKED")
-                        .font(.system(size: 10, weight: .semibold))
-                        .tracking(1.2)
+                    if frame.size.height > 310 {
+                        Label("Typing paused", systemImage: "lock.fill")
+                            .font(.title2.weight(.medium))
+                            .foregroundStyle(.secondary)
+                    }
+
+                    Text(controller.timeLabel)
+                        .font(.system(size: controller.remainingSeconds == nil ? 38 : 68,
+                                      weight: .medium, design: .rounded))
+                        .monospacedDigit()
+                        .minimumScaleFactor(0.5)
+                        .lineLimit(1)
+                        .foregroundStyle(controller.expiresSoon ? Color.orange : Color.white)
+                        .accessibilityLabel(controller.remainingSeconds.map {
+                            "Typing resumes in \($0) seconds"
+                        } ?? "Manual unlock")
+
+                    if frame.size.height > 260 {
+                        Text(controller.expiresSoon ? "Hands off the keys. Typing is about to resume." :
+                                (controller.remainingSeconds == nil ? "Unlock when you finish cleaning." :
+                                 "Typing resumes when the timer ends."))
+                            .foregroundStyle(controller.expiresSoon ? Color.orange : Color.secondary)
+                            .multilineTextAlignment(.center)
+                    }
+
+                    Button(action: controller.unlock) {
+                        Label("Unlock Keyboard", systemImage: "lock.open.fill")
+                            .font(.system(size: 15, weight: .semibold))
+                            .frame(maxWidth: 220)
+                            .padding(.vertical, 8)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.large)
+                    .layoutPriority(1)
+
+                    if frame.size.height > 215 {
+                        Label("Or hold Escape for 3 seconds", systemImage: "escape")
+                            .font(.callout)
+                            .foregroundStyle(.secondary)
+                    }
                 }
-                .foregroundStyle(.secondary)
-                .padding(.horizontal, 12)
-                .padding(.vertical, 7)
-                .background(Color.white.opacity(0.055), in: Capsule())
-                .overlay(Capsule().stroke(Color.white.opacity(0.08), lineWidth: 1))
-
-                KeyboardDiagram()
-                    .padding(.top, 34)
-
-                Text("Your keyboard is paused")
-                    .font(.system(size: 34, weight: .semibold))
-                    .padding(.top, 32)
-
-                Text("Clean it now. Every key press is being ignored until you unlock.")
-                    .font(.system(size: 15))
-                    .foregroundStyle(.secondary)
-                    .multilineTextAlignment(.center)
-                    .padding(.top, 9)
-
-                Button(action: controller.unlock) {
-                    Label("Unlock Keyboard", systemImage: "lock.open.fill")
-                        .font(.system(size: 14, weight: .semibold))
-                        .frame(width: 220)
-                        .padding(.vertical, 7)
-                }
-                .buttonStyle(.borderedProminent)
-                .controlSize(.large)
-                .padding(.top, 30)
-
-                HStack(spacing: 7) {
-                    Text("esc")
-                        .font(.system(size: 10, weight: .medium, design: .monospaced))
-                        .padding(.horizontal, 7)
-                        .padding(.vertical, 4)
-                        .background(Color.white.opacity(0.07), in: RoundedRectangle(cornerRadius: 5))
-                        .overlay(RoundedRectangle(cornerRadius: 5).stroke(Color.white.opacity(0.10)))
-                    Text("Hold for 3 seconds to unlock")
-                }
-                .font(.system(size: 11))
-                .foregroundStyle(.tertiary)
-                .padding(.top, 18)
+                .padding(20)
             }
-            .padding(52)
         }
         .preferredColorScheme(.dark)
     }
