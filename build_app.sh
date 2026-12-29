@@ -2,51 +2,56 @@
 set -euo pipefail
 
 project_dir="${0:A:h}"
-destination="${1:-${project_dir}/dist}"
-build_dir="${project_dir}/.build-app"
-app_path="${destination}/Keyboard Cleaner.app"
-contents_path="${app_path}/Contents"
-icon_source="${project_dir}/Resources/AppIcon-1024.png"
-iconset_path="${build_dir}/AppIcon.iconset"
+destination="${1:-$project_dir/dist}"
+mkdir -p "$destination"
+destination="${destination:A}"
+cd "$project_dir"
+stage="$(mktemp -d "$destination/.build.XXXXXXXX")"
+trap 'rm -rf -- "$stage"' EXIT
 
-mkdir -p "${destination}"
-swift build \
-  --package-path "${project_dir}" \
-  --scratch-path "${build_dir}" \
-  --arch arm64 \
-  --arch x86_64 \
-  -c release
-
-/usr/bin/swift "${project_dir}/make_icon.swift" "${icon_source}"
-if [[ -e "${iconset_path}" ]]; then
-  /bin/rm -rf "${iconset_path}"
+name="Keyboard Cleaner.app"
+zip="Keyboard-Cleaner-macOS.zip"
+app="$stage/$name"
+target="$destination/$name"
+executable="$app/Contents/MacOS/KeyboardCleaner"
+if [[ -L "$target" || -e "$target" ]]; then
+    if [[ -L "$target" || "$(plutil -extract CFBundleIdentifier raw "$target/Contents/Info.plist" 2>/dev/null)" != "com.aekam.keyboard-cleaner" ]]; then
+        echo "Unexpected app at $target. Choose a different output folder." >&2
+        exit 1
+    fi
 fi
-mkdir -p "${iconset_path}"
-/usr/bin/sips -z 16 16 "${icon_source}" --out "${iconset_path}/icon_16x16.png" >/dev/null
-/usr/bin/sips -z 32 32 "${icon_source}" --out "${iconset_path}/icon_16x16@2x.png" >/dev/null
-/usr/bin/sips -z 32 32 "${icon_source}" --out "${iconset_path}/icon_32x32.png" >/dev/null
-/usr/bin/sips -z 64 64 "${icon_source}" --out "${iconset_path}/icon_32x32@2x.png" >/dev/null
-/usr/bin/sips -z 128 128 "${icon_source}" --out "${iconset_path}/icon_128x128.png" >/dev/null
-/usr/bin/sips -z 256 256 "${icon_source}" --out "${iconset_path}/icon_128x128@2x.png" >/dev/null
-/usr/bin/sips -z 256 256 "${icon_source}" --out "${iconset_path}/icon_256x256.png" >/dev/null
-/usr/bin/sips -z 512 512 "${icon_source}" --out "${iconset_path}/icon_256x256@2x.png" >/dev/null
-/usr/bin/sips -z 512 512 "${icon_source}" --out "${iconset_path}/icon_512x512.png" >/dev/null
-/usr/bin/ditto "${icon_source}" "${iconset_path}/icon_512x512@2x.png"
-/usr/bin/iconutil -c icns "${iconset_path}" -o "${project_dir}/Resources/AppIcon.icns"
+for file in "$zip" SHA256SUMS; do
+    if [[ -L "$destination/$file" || -d "$destination/$file" ]]; then
+        echo "Unexpected output path $destination/$file" >&2
+        exit 1
+    fi
+done
 
-if [[ -e "${app_path}" ]]; then
-  /bin/rm -rf "${app_path}"
+xcrun swift build -c release --arch arm64 --arch x86_64
+bin="$(xcrun swift build -c release --arch arm64 --arch x86_64 --show-bin-path)"
+mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
+cp "$bin/KeyboardCleaner" "$executable"
+cp Resources/Info.plist "$app/Contents/"
+cp Resources/AppIcon.icns "$app/Contents/Resources/"
+plutil -lint "$app/Contents/Info.plist"
+codesign --force --sign - "$app"
+codesign --verify --deep --strict --verbose=2 "$app"
+
+architectures=" $(xcrun lipo -archs "$executable") "
+for arch in arm64 x86_64; do
+    if [[ "$architectures" != *" $arch "* ]]; then
+        echo "Missing $arch in$architectures" >&2
+        exit 1
+    fi
+done
+"$executable" --replay
+ditto -c -k --sequesterRsrc --keepParent "$app" "$stage/$zip"
+(cd "$stage" && shasum -a 256 "$zip" > SHA256SUMS && shasum -a 256 -c SHA256SUMS)
+
+if [[ -e "$target" ]]; then
+    mv "$target" "$stage/previous.app"
 fi
-
-mkdir -p "${contents_path}/MacOS" "${contents_path}/Resources"
-/usr/bin/ditto "${build_dir}/apple/Products/Release/KeyboardCleaner" "${contents_path}/MacOS/KeyboardCleaner"
-/usr/bin/ditto "${project_dir}/Resources/Info.plist" "${contents_path}/Info.plist"
-
-if [[ -f "${project_dir}/Resources/AppIcon.icns" ]]; then
-  /usr/bin/ditto "${project_dir}/Resources/AppIcon.icns" "${contents_path}/Resources/AppIcon.icns"
-fi
-
-/usr/bin/codesign --force --deep --sign - "${app_path}"
-/usr/bin/ditto -c -k --sequesterRsrc --keepParent "${app_path}" "${destination}/Keyboard-Cleaner-macOS.zip"
-
-echo "Built ${app_path}"
+mv "$app" "$target"
+mv "$stage/$zip" "$stage/SHA256SUMS" "$destination/"
+echo "Built $target ($architectures)"
+echo "$destination/$zip"

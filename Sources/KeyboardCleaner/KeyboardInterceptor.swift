@@ -5,42 +5,44 @@ enum KeyboardInterceptorError: Error {
     case eventTapUnavailable
 }
 
-final class KeyboardInterceptor {
+@MainActor
+final class KeyboardInterceptor: KeyboardBlocking {
     private var eventTap: CFMachPort?
     private var runLoopSource: CFRunLoopSource?
-    private var escapeHoldTimer: Timer?
-    private var emergencyUnlock: (() -> Void)?
+    private let escapeHold = EscapeHold()
+    private var onStop: ((StopReason) -> Void)?
 
-    func start(emergencyUnlock: @escaping () -> Void) throws {
+    var isEnabled: Bool {
+        guard let eventTap else { return false }
+        return CFMachPortIsValid(eventTap) && CGEvent.tapIsEnabled(tap: eventTap)
+    }
+
+    // NX_SYSDEFINED (14) has no named CGEventType case. Set its bit directly.
+    static let eventMask = [CGEventType.keyDown, .keyUp, .flagsChanged]
+        .reduce(CGEventMask(1) << 14) { $0 | (CGEventMask(1) << $1.rawValue) }
+
+    func start(onStop: @escaping (StopReason) -> Void) throws {
         stop()
-        self.emergencyUnlock = emergencyUnlock
-
-        // 14 is NX_SYSDEFINED, which carries media/function-key events.
-        let systemDefinedEvent = CGEventType(rawValue: 14)!
-        let eventTypes: [CGEventType] = [
-            .keyDown,
-            .keyUp,
-            .flagsChanged,
-            systemDefinedEvent
-        ]
-        let mask = eventTypes.reduce(CGEventMask(0)) { partial, type in
-            partial | (CGEventMask(1) << type.rawValue)
-        }
+        self.onStop = onStop
 
         let pointer = Unmanaged.passUnretained(self).toOpaque()
         guard let tap = CGEvent.tapCreate(
             tap: .cgSessionEventTap,
             place: .headInsertEventTap,
             options: .defaultTap,
-            eventsOfInterest: mask,
+            eventsOfInterest: Self.eventMask,
             callback: keyboardCleanerEventCallback,
             userInfo: pointer
         ) else {
-            self.emergencyUnlock = nil
+            self.onStop = nil
             throw KeyboardInterceptorError.eventTapUnavailable
         }
 
-        let source = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, tap, 0)
+        guard let source = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, tap, 0) else {
+            CFMachPortInvalidate(tap)
+            self.onStop = nil
+            throw KeyboardInterceptorError.eventTapUnavailable
+        }
         eventTap = tap
         runLoopSource = source
         CFRunLoopAddSource(CFRunLoopGetMain(), source, .commonModes)
@@ -48,8 +50,7 @@ final class KeyboardInterceptor {
     }
 
     func stop() {
-        escapeHoldTimer?.invalidate()
-        escapeHoldTimer = nil
+        escapeHold.cancel()
 
         if let eventTap {
             CGEvent.tapEnable(tap: eventTap, enable: false)
@@ -61,44 +62,66 @@ final class KeyboardInterceptor {
 
         eventTap = nil
         runLoopSource = nil
-        emergencyUnlock = nil
+        onStop = nil
     }
 
     fileprivate func handle(type: CGEventType, event: CGEvent) -> Unmanaged<CGEvent>? {
         if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
-            if let eventTap {
-                CGEvent.tapEnable(tap: eventTap, enable: true)
+            // Respect a disabled tap. Let the owner remove the cover once this callback returns.
+            escapeHold.cancel()
+            if let notify = onStop {
+                onStop = nil
+                DispatchQueue.main.async { notify(.interrupted) }
             }
-            return nil
+            return Unmanaged.passUnretained(event)
         }
 
-        let escapeKeyCode: Int64 = 53
-        let keyCode = event.getIntegerValueField(.keyboardEventKeycode)
-
-        if type == .keyDown && keyCode == escapeKeyCode {
-            let isRepeat = event.getIntegerValueField(.keyboardEventAutorepeat) != 0
-            if !isRepeat && escapeHoldTimer == nil {
-                escapeHoldTimer = Timer.scheduledTimer(withTimeInterval: 3, repeats: false) { [weak self] _ in
-                    self?.escapeHoldTimer = nil
-                    self?.emergencyUnlock?()
+        if type == .keyDown || type == .keyUp {
+            let escapeKeyCode: Int64 = 53
+            if event.getIntegerValueField(.keyboardEventKeycode) == escapeKeyCode {
+                if type == .keyDown {
+                    let repeated = event.getIntegerValueField(.keyboardEventAutorepeat) != 0
+                    escapeHold.begin(repeated: repeated) { [weak self] in self?.onStop?(.escape) }
+                } else {
+                    escapeHold.cancel()
                 }
             }
-        } else if type == .keyUp && keyCode == escapeKeyCode {
-            escapeHoldTimer?.invalidate()
-            escapeHoldTimer = nil
         }
 
         // Returning nil consumes the event before applications receive it.
         return nil
     }
 
-    deinit {
-        stop()
-    }
+    deinit { MainActor.assumeIsolated { stop() } }
 }
 
 private let keyboardCleanerEventCallback: CGEventTapCallBack = { _, type, event, userInfo in
     guard let userInfo else { return Unmanaged.passUnretained(event) }
     let interceptor = Unmanaged<KeyboardInterceptor>.fromOpaque(userInfo).takeUnretainedValue()
-    return interceptor.handle(type: type, event: event)
+    // The source is registered only on CFRunLoopGetMain().
+    return MainActor.assumeIsolated { interceptor.handle(type: type, event: event) }
+}
+
+
+/// Only a continuous press counts. Auto-repeat cannot start or postpone a hold.
+final class EscapeHold {
+    private(set) var timer: Timer?
+
+    func begin(repeated: Bool, unlock: @escaping () -> Void) {
+        guard !repeated, timer == nil else { return }
+        let next = Timer(fire: Date().addingTimeInterval(3), interval: 0, repeats: false) { [weak self] fired in
+            guard let self, self.timer === fired else { return }
+            self.timer = nil
+            unlock()
+        }
+        timer = next
+        RunLoop.main.add(next, forMode: .common)
+    }
+
+    func cancel() {
+        timer?.invalidate()
+        timer = nil
+    }
+
+    deinit { timer?.invalidate() }
 }

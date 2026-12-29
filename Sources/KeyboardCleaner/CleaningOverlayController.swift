@@ -2,35 +2,32 @@ import AppKit
 import SwiftUI
 
 @MainActor
-final class CleaningOverlayController {
-    static let shared = CleaningOverlayController()
-
+final class CleaningOverlayController: CleaningSurface {
+    private let watch = DisplayWatch()
     private var windows: [NSWindow] = []
-    private var screenObserver: NSObjectProtocol?
 
-    private init() { }
-
-    func show(controller: CleanerController) {
+    func show(controller: CleanerController) -> Bool {
         hide()
-        windows = NSScreen.screens.map { makeWindow(for: $0, controller: controller) }
-        windows.forEach { $0.orderFrontRegardless() }
+        guard rebuild(controller: controller) else { return false }
         NSApp.activate(ignoringOtherApps: true)
-
-        screenObserver = NotificationCenter.default.addObserver(
-            forName: NSApplication.didChangeScreenParametersNotification,
-            object: nil,
-            queue: .main
-        ) { [weak self, weak controller] _ in
-            guard let self, let controller else { return }
-            Task { @MainActor in self.show(controller: controller) }
+        watch.start { [weak self, weak controller] in
+            guard let self, let controller, controller.isLocked else { return }
+            if !self.rebuild(controller: controller) { controller.displayLost() }
         }
+        return true
+    }
+
+    private func rebuild(controller: CleanerController) -> Bool {
+        let replacements = NSScreen.screens.map { makeWindow(for: $0, controller: controller) }
+        guard !replacements.isEmpty else { return false }
+        replacements.forEach { $0.orderFrontRegardless() }
+        windows.forEach { $0.orderOut(nil) }
+        windows = replacements
+        return true
     }
 
     func hide() {
-        if let screenObserver {
-            NotificationCenter.default.removeObserver(screenObserver)
-            self.screenObserver = nil
-        }
+        watch.stop()
         windows.forEach { $0.orderOut(nil) }
         windows.removeAll()
     }
